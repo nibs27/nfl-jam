@@ -54,6 +54,9 @@ def load(seasons, key=None):
                 )
         prior.update(preseason_prior(season + 1, _get("/ratings/sp", key, year=season)))
     games = pd.DataFrame(rows).sort_values(["season", "date"], kind="stable", ignore_index=True)
+    undated = games[(games.date == "") & games.home_score.notna() & games.away_score.notna()]
+    if len(undated):  # they would sort first and leak their results into earlier ratings
+        raise ValueError(f"Played games with no startDate: {undated.game_id.tolist()}")
     return games.astype({"home_score": float, "away_score": float}), prior
 
 

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -26,8 +28,8 @@ def dropbacks(games, seed=2):
     for g in games.itertuples():
         for t in (g.home, g.away):
             qb = f"{t}-QB2" if g.week in (9, 10) else f"{t}-QB1"
-            rows += [(g.season, g.week, t, qb, e) for e in rng.normal(int(t[1:]) / 100, 1, 35)]
-    return pd.DataFrame(rows, columns=["season", "week", "team", "qb", "qb_epa"])
+            rows += [(g.season, g.week, t, i, qb, e) for i, e in enumerate(rng.normal(int(t[1:]) / 100, 1, 35))]
+    return pd.DataFrame(rows, columns=["season", "week", "team", "order", "qb", "qb_epa"])
 
 
 GAMES = schedule([2021, 2022, 2023])
@@ -81,7 +83,8 @@ def test_home_field_is_dropped_at_neutral_sites():
     assert elo.rate_games(g.assign(neutral=True), elo.NFL).elo_margin[0] == 0
 
 
-def test_previous_mode_uses_nothing_from_game_week():
+@pytest.mark.parametrize("mode", [{"known": "previous"}, {}])  # it is also the default
+def test_previous_mode_uses_nothing_from_game_week(mode):
     later = (DROPS.season == 2023) & (DROPS.week >= 9)
     changed = DROPS.copy()
     changed.loc[later, "qb_epa"] = 5.0
@@ -92,19 +95,78 @@ def test_previous_mode_uses_nothing_from_game_week():
     def pick(g):
         return g[(g.season == 2023) & (g.week == 9)].filter(regex="qb|ir_diff|elo|backup").fillna(-1)
 
-    a = pick(nfl.features(GAMES, DROPS, IR, known="previous"))
-    b = pick(nfl.features(GAMES, changed, ir, known="previous"))
+    a = pick(nfl.features(GAMES, DROPS, IR, **mode))
+    b = pick(nfl.features(GAMES, changed, ir, **mode))
     pd.testing.assert_frame_equal(a, b)
-    with pytest.raises(AssertionError):  # the default mode does know that week's starter
-        pd.testing.assert_frame_equal(pick(nfl.features(GAMES, DROPS, IR)), pick(nfl.features(GAMES, changed, ir)))
+    a, b = (pick(nfl.features(GAMES, d, i, known="starter")) for d, i in ((DROPS, IR), (changed, ir)))
+    with pytest.raises(AssertionError):  # starter mode does know that week's quarterback
+        pd.testing.assert_frame_equal(a, b)
+
+
+def test_injuries_carry_over_a_bye_but_never_from_game_week_or_last_season():
+    def t3(rows, known):
+        f = nfl.features(GAMES, DROPS, rows, known=known)
+        f = pd.concat(
+            [
+                f[["season", "week", s, f"{s}_ir"]].set_axis(["season", "week", "team", "ir"], axis=1)
+                for s in ("home", "away")
+            ]
+        )
+        return f[f.team == "T3"].set_index(["season", "week"]).ir.fillna(0)
+
+    mine = IR.team == "T3"
+    ir = IR.assign(ir=IR.ir.where(~mine, IR.week))  # T3 has as many players out as the week number
+    ir.loc[mine & (ir.season == 2021) & (ir.week == 11), "ir"] = 0  # a healthy week
+    # Nothing published in week 8 of 2021, nor before week 5 of 2022.
+    ir = ir[~(mine & (((ir.season == 2021) & (ir.week == 8)) | ((ir.season == 2022) & (ir.week < 5))))]
+    ir = ir.astype({"season": "int32", "week": "int32"})  # games may use another integer type
+    previous, starter = t3(ir, "previous"), t3(ir, "starter")
+    assert previous[2021, 9] == starter[2021, 8] == 7 and starter[2021, 9] == 9
+    assert previous[2021, 12] == 0 and starter[2021, 11] == 0
+    assert previous[2022, 4] == previous[2022, 5] == 0 and starter[2022, 5] == 5
 
 
 def test_quarterback_rating_uses_earlier_weeks_only():
-    q = nfl.quarterbacks(DROPS, GAMES).set_index(["season", "week", "team"])
+    q = nfl.quarterbacks(DROPS, GAMES, known="starter").set_index(["season", "week", "team"])
     d = DROPS[(DROPS.team == "T3") & (DROPS.season == 2021) & (DROPS.week < 6)]
     assert q.loc[(2021, 6, "T3"), "qb_epa"] == pytest.approx(d.qb_epa.mean())
     assert q.loc[(2021, 6, "T3"), "qb_n"] == len(d)
     assert q.loc[(2021, 9, "T3"), "qb_n"] == 0  # the backup's first start
+
+
+def test_starter_is_the_first_to_drop_back_whatever_the_row_order():
+    d = DROPS.copy()
+    game = (d.season == 2021) & (d.week == 5) & (d.team == "T3")
+    d.loc[game & (d.order >= 3), "qb"] = "T3-QB2"  # QB1 starts, but QB2 has more dropbacks
+    for rows in (d, d[::-1]):
+        q = nfl.quarterbacks(rows, GAMES, known="starter").set_index(["season", "week", "team"])
+        assert q.loc[(2021, 5, "T3"), "qb_n"] == 4 * 35  # QB2 has no dropbacks before week 5
+        q = nfl.quarterbacks(rows, GAMES, known="previous").set_index(["season", "week", "team"])
+        assert q.loc[(2021, 6, "T3"), "qb_n"] == 4 * 35 + 3
+
+
+def test_load_credits_scrambles_and_counts_injured_reserve(monkeypatch):
+    sched = pd.DataFrame({"game_id": ["g"], "season": 2025, "week": 1, "game_type": "REG", "home_team": "H"}).assign(
+        away_team="A", home_score=20, away_score=10, home_moneyline=-150, away_moneyline=130
+    )
+    pbp = pd.DataFrame(
+        [
+            ("pass", 1, "QB1", None, 0.1, 7),
+            ("run", 1, None, "QB1", 0.7, 8),  # a scramble
+            ("run", 0, None, "RB1", 0.9, 9),  # a designed run
+        ],
+        columns=["play_type", "qb_dropback", "passer_player_id", "rusher_player_id", "qb_epa", "order_sequence"],
+    ).assign(season=2025, week=1, season_type="REG", posteam="H", epa=0.0)
+    ros = pd.DataFrame(
+        [(2025, 1, "H", "RES", "WR"), (2025, 1, "H", "RES", "P"), (2025, 1, "A", "ACT", "WR")],
+        columns=["season", "week", "team", "status", "position"],
+    )
+    for name, table in (("schedules", sched), ("pbp", pbp), ("rosters_weekly", ros)):
+        fake = SimpleNamespace(to_pandas=table.copy)
+        monkeypatch.setattr(f"nflreadpy.load_{name}", lambda seasons, fake=fake: fake)
+    _, drops, ir = nfl.load([2025])
+    assert ir.set_index("team").ir.to_dict() == {"A": 0, "H": 1}
+    assert drops[["team", "order", "qb", "qb_epa"]].values.tolist() == [["H", 7, "QB1", 0.1], ["H", 8, "QB1", 0.7]]
 
 
 def test_future_games_use_the_last_known_quarterback_and_injuries():
@@ -170,3 +232,14 @@ def test_cfb_asks_for_a_key(monkeypatch):
     monkeypatch.delenv("CFBD_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="CFBD_API_KEY"):
         cfb.load([2024])
+
+
+@pytest.mark.parametrize("points, fails", [(21, True), (None, False)])
+def test_cfb_refuses_a_played_game_with_no_date(monkeypatch, points, fails):
+    game = {"id": 7, "week": 10, "homeTeam": "T1", "awayTeam": "T2", "homePoints": points, "awayPoints": points}
+    monkeypatch.setattr(cfb, "_get", lambda path, key, **q: [game] if q.get("seasonType") == "regular" else [])
+    if fails:
+        with pytest.raises(ValueError, match=r"no startDate: \[7\]"):
+            cfb.load([2024], key="x")
+    else:  # an unplayed game has no result to leak
+        assert len(cfb.load([2024], key="x")[0]) == 1
