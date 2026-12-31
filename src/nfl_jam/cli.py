@@ -33,7 +33,10 @@ def run_nfl(args):
     first = args.season - 3
     data = nfl.load(range(first - 1, args.season + 1))
     print(f"NFL {first}-{args.season}, each season predicted from earlier seasons only")
-    for known, label in (("previous", "QB and injuries from the week before"), ("starter", "QB who actually played")):
+    for known, label in (
+        ("previous", "QB and injuries from the week before"),
+        ("starter", "QB and injuries from game week"),
+    ):
         b = nfl.backtest(nfl.features(*data, known=known), range(first, args.season + 1))
         _score(label, b.p, b.won)
     b = b.dropna(subset=["home_moneyline", "away_moneyline"])

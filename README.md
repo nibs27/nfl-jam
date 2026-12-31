@@ -15,11 +15,11 @@ NFL, 2022-2025 regular seasons, weeks 4 and later, 893 games. Lower Brier and lo
 | Forecast | Brier | Log loss | Winners picked |
 |---|---|---|---|
 | Betting market, vig removed | **0.2056** | **0.5973** | **68.9%** |
-| Model, given the QB who actually played | 0.2155 | 0.6199 | 65.4% |
-| Model, using only the week before's QB and injuries | 0.2206 | 0.6307 | 64.3% |
+| Model, given that week's QB and injured reserve | 0.2168 | 0.6226 | 65.5% |
+| Model, using only the week before's QB and injuries | 0.2204 | 0.6304 | 64.5% |
 | Coin flip | 0.2500 | 0.6931 | 50.0% |
 
-Use the third row to judge a forecast made days ahead. The second row knows who played quarterback, which is usually public by kickoff but not a week earlier. The market is significantly better than both (Diebold-Mariano p < 0.001).
+Use the third row to judge a forecast made days ahead. The second row knows who started at quarterback and who was on injured reserve that week, which is usually public by kickoff but not a week earlier. The market is significantly better than both (Diebold-Mariano p < 0.001).
 
 College football, 2026 season through December 26, trained on 2022-2025: Brier 0.1753, log loss 0.5235, 74.2% of winners across 3,820 games. This covers every division the data source returns, including many lopsided games, so don't compare it with the NFL numbers. The command below also prints the score for FBS games alone.
 

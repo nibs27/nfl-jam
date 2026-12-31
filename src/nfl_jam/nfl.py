@@ -46,38 +46,39 @@ def load(seasons):
     ).sort_values(["season", "week", "game_id"], ignore_index=True)
 
     pbp = nflreadpy.load_pbp(seasons).to_pandas()
+    pbp["qb"] = pbp.passer_player_id.fillna(pbp.rusher_player_id)  # scrambles have no passer listed
     keep = (
         (pbp.season_type == "REG")
         & pbp.play_type.isin(["pass", "run"])
         & pbp.epa.notna()
         & (pbp.qb_dropback == 1)
-        & pbp.passer_player_id.notna()
+        & pbp.qb.notna()
         & pbp.qb_epa.notna()
     )
-    drops = pbp.loc[keep, ["season", "week", "posteam", "passer_player_id", "qb_epa"]]
-    drops = drops.rename(columns={"posteam": "team", "passer_player_id": "qb"})
+    drops = pbp.loc[keep, ["season", "week", "posteam", "order_sequence", "qb", "qb_epa"]]
+    drops = drops.rename(columns={"posteam": "team", "order_sequence": "order"})
 
     ros = nflreadpy.load_rosters_weekly(seasons).to_pandas()
-    ros = ros[(ros.status == "RES") & ros.position.isin(IR_POSITIONS)]
-    ir = ros.groupby(["season", "week", "team"]).size().rename("ir").reset_index()
+    ros["ir"] = (ros.status == "RES") & ros.position.isin(IR_POSITIONS)
+    # Counts zeros too, so a missing row means no roster was published (a bye), not a healthy team.
+    ir = ros.groupby(["season", "week", "team"]).ir.sum().reset_index()
     return games, drops, ir
 
 
-def quarterbacks(drops, games, known="starter"):
+def quarterbacks(drops, games, known="previous"):
     """Each team's quarterback for every game, rated only on dropbacks from earlier weeks.
 
-    ``known="starter"`` uses whoever led the team in dropbacks that week. That is mostly public
-    before kickoff but not a week ahead, and it can pick a mid-game replacement.
-    ``known="previous"`` uses the quarterback from the previous game, so nothing leaks.
+    ``known="previous"`` uses the quarterback who started the previous game, so nothing leaks.
+    ``known="starter"`` uses whoever started this one, taken as the first to drop back (lowest
+    ``order``). That is usually public before kickoff but not a week ahead.
     Games that haven't been played use the most recent quarterback either way.
     """
     if known not in ("starter", "previous"):
         raise ValueError("known must be 'starter' or 'previous'")
     keys = ["season", "week", "team"]
-    counts = drops.groupby(keys + ["qb"]).size().rename("n").reset_index()
-    leader = counts.sort_values("n", ascending=False).drop_duplicates(keys)[keys + ["qb"]]
+    first = drops.sort_values("order", kind="stable").drop_duplicates(keys)[keys + ["qb"]]
     who = pd.concat([games[["season", "week", side]].set_axis(keys, axis=1) for side in ("home", "away")])
-    who = who.merge(leader, on=keys, how="left").sort_values(["team", "season", "week"], ignore_index=True)
+    who = who.merge(first, on=keys, how="left").sort_values(["team", "season", "week"], ignore_index=True)
     if known == "previous":
         who["qb"] = who.groupby("team").qb.shift(1)
     who["qb"] = who.groupby("team").qb.ffill()
@@ -95,23 +96,31 @@ def quarterbacks(drops, games, known="starter"):
     return who[keys].assign(qb_epa=epa, qb_n=n)
 
 
-def features(games, drops, ir, known="starter"):
-    """One row per game with the model inputs. Backup QBs are flagged; ``Model`` rates them."""
+def features(games, drops, ir, known="previous"):
+    """One row per game with the model inputs. Backup QBs are flagged; ``Model`` rates them.
+
+    ``known`` sets the quarterback, as in ``quarterbacks``, and the injured reserve list: the team's
+    latest from before the game week for "previous", or up to and including it for "starter".
+    """
     g = elo.rate_games(games, elo.NFL)
     qb = quarterbacks(drops, games, known)
-    # Injured reserve for that week (or the week before), capped at the latest week published.
-    latest = g.season.map(ir.groupby("season").week.max())
-    g["ir_week"] = np.fmin(g.week - (known == "previous"), latest)
+    ir = ir.astype({c: g[c].dtype for c in ("season", "week")})  # merge_asof needs matching types
     for side in ("home", "away"):
         g = g.merge(
             qb.rename(columns={"team": side, "qb_epa": f"{side}_qb_epa", "qb_n": f"{side}_qb_n"}),
             on=["season", "week", side],
             how="left",
         )
-        g = g.merge(
-            ir.rename(columns={"team": side, "week": "ir_week", "ir": f"{side}_ir"}),
-            on=["season", "ir_week", side],
-            how="left",
+        g[f"{side}_ir"] = (
+            pd.merge_asof(
+                g[["season", "week", side]].reset_index().sort_values("week"),
+                ir.rename(columns={"team": side}).sort_values("week"),
+                on="week",
+                by=["season", side],
+                allow_exact_matches=known == "starter",
+            )
+            .set_index("index")
+            .ir
         )
         g[f"{side}_backup"] = (g[f"{side}_qb_n"] < MIN_DROPBACKS) | g[f"{side}_qb_epa"].isna()
     g["qb_backup_diff"] = g.away_backup.astype(int) - g.home_backup.astype(int)
