@@ -88,17 +88,14 @@ def quarterbacks(drops, games, known="previous"):
         who["qb"] = who.groupby("team").qb.shift(1)
     who["qb"] = who.groupby("team").qb.ffill()
 
-    t = drops.season * 100 + drops.week
-    by_week = drops.groupby(["qb", t.rename("t")]).qb_epa.agg(["sum", "size"]).sort_index()
-    history = {qb: h.droplevel("qb") for qb, h in by_week.groupby(level="qb").cumsum().groupby(level="qb")}
-    epa, n = [], []
-    for qb, now in zip(who.qb, who.season * 100 + who.week):
-        h = history.get(qb)
-        h = h[h.index < now] if h is not None else ()
-        total, size = h.iloc[-1] if len(h) else (np.nan, 0)
-        epa.append(total / size if size else np.nan)
-        n.append(size)
-    return who[keys].assign(qb_epa=epa, qb_n=n)
+    t = (drops.season * 100 + drops.week).astype("int64").rename("t")
+    by_week = drops.groupby(["qb", t]).qb_epa.agg(["sum", "size"])
+    history = by_week.groupby(level="qb").cumsum().reset_index().sort_values("t")
+    who["t"] = (who.season * 100 + who.week).astype("int64")
+    who = pd.merge_asof(
+        who.reset_index().sort_values("t"), history, on="t", by="qb", allow_exact_matches=False
+    ).sort_values("index", ignore_index=True)
+    return who[keys].assign(qb_epa=who["sum"] / who["size"], qb_n=who["size"].fillna(0))
 
 
 def features(games, drops, ir, known="previous"):
