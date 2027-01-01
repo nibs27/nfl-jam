@@ -20,6 +20,11 @@ IR_POSITIONS = {
     "QB", "RB", "WR", "TE", "T", "G", "C", "OL", "OT", "DE", "DT", "EDGE",
     "NT", "DL", "LB", "ILB", "OLB", "MLB", "CB", "S", "FS", "SS", "DB",
 }
+# The only play-by-play columns used. All 372 take over a gigabyte more memory for five seasons.
+PBP_COLUMNS = [
+    "season", "week", "season_type", "play_type", "epa", "qb_epa", "qb_dropback",
+    "posteam", "order_sequence", "passer_player_id", "rusher_player_id",
+]
 # fmt: on
 
 
@@ -45,7 +50,7 @@ def load(seasons):
         }
     ).sort_values(["season", "week", "game_id"], ignore_index=True)
 
-    pbp = nflreadpy.load_pbp(seasons).to_pandas()
+    pbp = nflreadpy.load_pbp(seasons).select(PBP_COLUMNS).to_pandas()
     pbp["qb"] = pbp.passer_player_id.fillna(pbp.rusher_player_id)  # scrambles have no passer listed
     keep = (
         (pbp.season_type == "REG")
