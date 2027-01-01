@@ -5,7 +5,7 @@ import statistics
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.special import ndtr
 
 from . import elo
 
@@ -90,7 +90,7 @@ class Model:
 
     def predict(self, g):
         """Home win probability for each row."""
-        return norm.cdf((self.slope * g.elo_margin + self.intercept) / self.sd)
+        return ndtr((self.slope * g.elo_margin.to_numpy() + self.intercept) / self.sd)
 
 
 def backtest(g, test_season):

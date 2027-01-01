@@ -185,6 +185,15 @@ def test_future_games_use_the_last_known_quarterback_and_injuries():
     assert ((p > 0) & (p < 1)).all()
 
 
+def test_ridge_matches_least_squares_then_shrinks_to_the_mean():
+    x = np.random.default_rng(0).normal(3, [1, 50, 0], (300, 3))  # the last input never changes
+    y = x @ [2, -0.1, 0] + 5
+    slopes, intercept = nfl._ridge(x, y, 1e-9)
+    assert slopes == pytest.approx([2, -0.1, 0]) and intercept == pytest.approx(5)
+    slopes, intercept = nfl._ridge(x, y, 1e12)
+    assert slopes == pytest.approx([0, 0, 0], abs=1e-6) and intercept == pytest.approx(y.mean(), abs=1e-5)
+
+
 def test_nfl_backtest_finds_the_better_team():
     b = nfl.backtest(nfl.features(GAMES, DROPS, IR), [2022, 2023])
     assert set(b.season) == {2022, 2023} and b.week.min() == nfl.FIRST_WEEK

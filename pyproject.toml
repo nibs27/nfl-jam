@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Agnibha Bhattacharya" }]
 requires-python = ">=3.10"
 keywords = ["nfl", "college-football", "elo", "forecasting", "calibration", "sports-analytics"]
-dependencies = ["numpy", "pandas>=2", "scipy", "scikit-learn", "nflreadpy", "pyarrow", "requests"]
+dependencies = ["numpy", "pandas>=2", "scipy", "nflreadpy", "pyarrow", "requests"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]

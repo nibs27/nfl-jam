@@ -4,7 +4,7 @@ Every function takes plain arrays: ``p`` is the forecast probability and ``y`` i
 """
 
 import numpy as np
-from scipy import stats
+from scipy.special import stdtr
 
 
 def _arrays(*xs):
@@ -70,7 +70,7 @@ def diebold_mariano(loss_a, loss_b, lag=0):
     stat = d.mean() / np.sqrt(var / n) * np.sqrt((n - 1) / n)
     return {
         "stat": float(stat),
-        "p_value": float(2 * stats.t.sf(abs(stat), n - 1)),
+        "p_value": float(2 * stdtr(n - 1, -abs(stat))),
         "mean_diff": float(d.mean()),
         "n": n,
     }
