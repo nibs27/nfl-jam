@@ -1,5 +1,8 @@
 """NFL model: Elo, starting quarterback and injured reserve. Data comes from nflverse."""
 
+import io
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
@@ -20,12 +23,64 @@ IR_POSITIONS = {
     "QB", "RB", "WR", "TE", "T", "G", "C", "OL", "OT", "DE", "DT", "EDGE",
     "NT", "DL", "LB", "ILB", "OLB", "MLB", "CB", "S", "FS", "SS", "DB",
 }
-# The only play-by-play columns used. All 372 take over a gigabyte more memory for five seasons.
+# The only play-by-play columns used, about 5% of each file. All 372 take a gigabyte more memory for five seasons.
 PBP_COLUMNS = [
     "season", "week", "season_type", "play_type", "epa", "qb_epa", "qb_dropback",
     "posteam", "order_sequence", "passer_player_id", "rusher_player_id",
 ]
 # fmt: on
+ROSTER_COLUMNS = ["season", "week", "team", "status", "position"]
+NFLVERSE = "https://github.com/nflverse/nflverse-data/releases/download/"
+
+
+class _RemoteFile(io.RawIOBase):
+    """A file on the web, read in byte ranges so that unused columns are never downloaded."""
+
+    def __init__(self, url):
+        import requests
+
+        self.session, self.at = requests.Session(), 0
+        r = self.session.head(url, allow_redirects=True, timeout=30)
+        r.raise_for_status()
+        self.url, self.size = r.url, int(r.headers["content-length"])
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        self.at = offset + (0, self.at, self.size)[whence]
+        return self.at
+
+    def readinto(self, buffer):
+        want = min(len(buffer), self.size - self.at)
+        if want <= 0:
+            return 0
+        span = {"Range": f"bytes={self.at}-{self.at + want - 1}"}
+        with self.session.get(self.url, headers=span, timeout=30, stream=True) as r:
+            r.raise_for_status()
+            if r.status_code != 206:  # the whole file is coming instead
+                raise OSError(f"No byte ranges from {self.url}")
+            buffer[:want] = r.content
+        self.at += want
+        return want
+
+
+def _load_columns(path, columns, seasons, load_all):
+    """Download only ``columns`` of one file per season. ``load_all`` is nflreadpy's loader for the same files."""
+    import polars as pl
+    import pyarrow.parquet as pq
+
+    def one(season):
+        try:
+            return pl.from_arrow(pq.read_table(_RemoteFile(f"{NFLVERSE}{path}_{season}.parquet"), columns=columns))
+        except (OSError, ValueError, KeyError):  # nflreadpy retries, and explains a season that doesn't exist
+            return load_all([season]).select(columns)
+
+    with ThreadPoolExecutor(5) as pool:  # many small requests, so the wait is latency
+        return pl.concat(pool.map(one, seasons), how="diagonal_relaxed").to_pandas()
 
 
 def load(seasons):
@@ -50,7 +105,7 @@ def load(seasons):
         }
     ).sort_values(["season", "week", "game_id"], ignore_index=True)
 
-    pbp = nflreadpy.load_pbp(seasons).select(PBP_COLUMNS).to_pandas()
+    pbp = _load_columns("pbp/play_by_play", PBP_COLUMNS, seasons, nflreadpy.load_pbp)
     pbp["qb"] = pbp.passer_player_id.fillna(pbp.rusher_player_id)  # scrambles have no passer listed
     keep = (
         (pbp.season_type == "REG")
@@ -63,7 +118,7 @@ def load(seasons):
     drops = pbp.loc[keep, ["season", "week", "posteam", "order_sequence", "qb", "qb_epa"]]
     drops = drops.rename(columns={"posteam": "team", "order_sequence": "order"})
 
-    ros = nflreadpy.load_rosters_weekly(seasons).to_pandas()
+    ros = _load_columns("weekly_rosters/roster_weekly", ROSTER_COLUMNS, seasons, nflreadpy.load_rosters_weekly)
     ros["ir"] = (ros.status == "RES") & ros.position.isin(IR_POSITIONS)
     # Counts zeros too, so a missing row means no roster was published (a bye), not a healthy team.
     ir = ros.groupby(["season", "week", "team"]).ir.sum().reset_index()
