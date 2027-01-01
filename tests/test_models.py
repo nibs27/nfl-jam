@@ -162,7 +162,7 @@ def test_load_credits_scrambles_and_counts_injured_reserve(monkeypatch):
         columns=["season", "week", "team", "status", "position"],
     )
     for name, table in (("schedules", sched), ("pbp", pbp), ("rosters_weekly", ros)):
-        fake = SimpleNamespace(to_pandas=table.copy)
+        fake = SimpleNamespace(to_pandas=table.copy, select=lambda c, t=table: SimpleNamespace(to_pandas=t[c].copy))
         monkeypatch.setattr(f"nflreadpy.load_{name}", lambda seasons, fake=fake: fake)
     _, drops, ir = nfl.load([2025])
     assert ir.set_index("team").ir.to_dict() == {"A": 0, "H": 1}
