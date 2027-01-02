@@ -2,11 +2,7 @@
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
-from sklearn.linear_model import Ridge
-from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from scipy.special import ndtr
 
 from . import elo
 
@@ -134,31 +130,47 @@ def features(games, drops, ir, known="previous"):
     return g[g.week >= FIRST_WEEK].reset_index(drop=True)
 
 
+def _ridge(x, y, alpha):
+    """Ridge regression on standardized inputs. Returns slopes and an intercept for the original ones."""
+    mean, sd = x.mean(axis=0), x.std(axis=0)
+    sd[sd == 0] = 1  # an input can be constant in a small training set
+    z = (x - mean) / sd
+    coef = np.linalg.solve(z.T @ z + alpha * np.eye(z.shape[1]), z.T @ (y - y.mean()))
+    slopes = coef / sd
+    return slopes, y.mean() - mean @ slopes
+
+
+def _cv_error(x, y, alpha, folds=5):
+    """Mean squared error when each block of games is predicted from the games before it."""
+    size = len(y) // (folds + 1)
+    errors = []
+    for i in range(len(y) - folds * size, len(y), size):
+        slopes, intercept = _ridge(x[:i], y[:i], alpha)
+        errors.append(np.mean((y[i : i + size] - x[i : i + size] @ slopes - intercept) ** 2))
+    return np.mean(errors)
+
+
 class Model:
     """Ridge regression on the home margin, turned into a win probability with a normal curve."""
 
     def _x(self, g):
         h = np.where(g.home_backup, self.backup_epa, g.home_qb_epa)
         a = np.where(g.away_backup, self.backup_epa, g.away_qb_epa)
-        return g.assign(qb_diff=h - a)[FEATURES].to_numpy(float)
+        return np.asarray_chkfinite(g.assign(qb_diff=h - a)[FEATURES], float)
 
     def fit(self, g):
         g = g.dropna(subset=["margin"])
         rated = pd.concat([g.loc[~g.home_backup, "home_qb_epa"], g.loc[~g.away_backup, "away_qb_epa"]])
         self.backup_epa = float(np.percentile(rated, 20))  # learned from training games only
         x, y = self._x(g), g.margin.to_numpy(float)
-        pipe = make_pipeline(StandardScaler(), Ridge())
-        self.pipe = (
-            GridSearchCV(pipe, {"ridge__alpha": ALPHAS}, cv=TimeSeriesSplit(5), scoring="neg_mean_squared_error")
-            .fit(x, y)
-            .best_estimator_
-        )
-        self.sd = float(np.std(y - self.pipe.predict(x)))
+        self.alpha = min(ALPHAS, key=lambda alpha: _cv_error(x, y, alpha))
+        self.slopes, self.intercept = _ridge(x, y, self.alpha)
+        self.sd = float(np.std(y - x @ self.slopes))
         return self
 
     def predict(self, g):
         """Home win probability for each row."""
-        return norm.cdf(self.pipe.predict(self._x(g)) / self.sd)
+        return ndtr((self._x(g) @ self.slopes + self.intercept) / self.sd)
 
 
 def backtest(g, test_seasons):
