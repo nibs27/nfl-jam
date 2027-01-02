@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import polars as pl
 import pytest
 
 from nfl_jam import cfb, elo, nfl
@@ -164,9 +165,40 @@ def test_load_credits_scrambles_and_counts_injured_reserve(monkeypatch):
     for name, table in (("schedules", sched), ("pbp", pbp), ("rosters_weekly", ros)):
         fake = SimpleNamespace(to_pandas=table.copy, select=lambda c, t=table: SimpleNamespace(to_pandas=t[c].copy))
         monkeypatch.setattr(f"nflreadpy.load_{name}", lambda seasons, fake=fake: fake)
+    monkeypatch.setattr(nfl, "_load_columns", lambda path, cols, seasons, full: full(seasons).select(cols).to_pandas())
     _, drops, ir = nfl.load([2025])
     assert ir.set_index("team").ir.to_dict() == {"A": 0, "H": 1}
     assert drops[["team", "order", "qb", "qb_epa"]].values.tolist() == [["H", 7, "QB1", 0.1], ["H", 8, "QB1", 0.7]]
+
+
+@pytest.mark.parametrize("ranges", [True, False])
+def test_only_the_needed_columns_are_downloaded(monkeypatch, tmp_path, ranges):
+    table = pl.DataFrame({"season": [2025] * 50_000, "junk": np.random.default_rng(0).random(50_000)})
+    table.write_parquet(tmp_path / "t.parquet")
+    data, sent, fell_back = (tmp_path / "t.parquet").read_bytes(), [], []
+
+    class Response(SimpleNamespace):
+        url, headers = "u", {"content-length": str(len(data))}
+        raise_for_status = __enter__ = lambda self: self
+
+        def __exit__(self, *exc):
+            pass
+
+    def get(self, url, headers, **kw):
+        first, last = map(int, headers["Range"].removeprefix("bytes=").split("-"))
+        sent.append(last + 1 - first)
+        return Response(status_code=206, content=data[first : last + 1]) if ranges else Response(status_code=200)
+
+    def load_all(seasons):
+        fell_back.extend(seasons)
+        return table
+
+    monkeypatch.setattr("requests.Session.head", lambda self, url, **kw: Response())
+    monkeypatch.setattr("requests.Session.get", get)
+    got = nfl._load_columns("t", ["season"], [2024, 2025], load_all)
+    assert got.columns.tolist() == ["season"] and len(got) == 100_000
+    assert sorted(fell_back) == ([] if ranges else [2024, 2025])
+    assert not ranges or sum(sent) < len(data) / 2
 
 
 def test_future_games_use_the_last_known_quarterback_and_injuries():
